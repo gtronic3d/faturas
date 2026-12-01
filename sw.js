@@ -1,11 +1,11 @@
 // Service worker: guarda a app e os motores (OCR/QR) em cache para funcionar sem Internet.
 // Estratégia: cache-first para ficheiros da própria app. Não faz pedidos a terceiros.
-const VERSION = 'faturas-v1.1.0';
+const VERSION = 'faturas-v1.2.0';
 const APP = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
   './js/app.js', './js/profiles/pt.js',
   './js/lib/extract.js', './js/lib/validate.js', './js/lib/numbers.js', './js/lib/dates.js',
-  './js/lib/xlsx.js', './js/lib/zip.js', './js/lib/export.js', './js/lib/email.js', './js/lib/db.js', './js/lib/ocr.js',
+  './js/lib/xlsx.js', './js/lib/zip.js', './js/lib/export.js', './js/lib/email.js', './js/lib/perspective.js', './js/lib/db.js', './js/lib/ocr.js',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png',
 ];
 // Motores (opcionais: só existem depois de "npm run vendor")

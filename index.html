@@ -26,7 +26,7 @@
   <!-- ============================ LISTA ============================ -->
   <section id="view-list" class="view">
     <div class="capture">
-      <label class="btn primary big" for="in-camera">Fotografar fatura</label>
+      <button type="button" id="btn-camera" class="btn primary big">Fotografar fatura</button>
       <label class="btn big" for="in-gallery">Importar imagem</label>
       <input id="in-camera" type="file" accept="image/*" capture="environment" hidden>
       <input id="in-gallery" type="file" accept="image/*" hidden>
@@ -60,6 +60,33 @@
     <p id="empty" class="muted center" hidden>Ainda não há faturas. Fotografe ou importe uma imagem para começar.</p>
   </section>
 
+  <!-- ============================ CÂMARA ============================ -->
+  <section id="view-camera" class="view" hidden>
+    <div class="cam-wrap card">
+      <video id="cam-video" autoplay playsinline muted></video>
+      <canvas id="cam-overlay"></canvas>
+    </div>
+    <p id="cam-status" class="cam-status bad">Enquadre a fatura sobre fundo contrastado</p>
+    <div class="actions">
+      <button type="button" id="cam-shoot" class="btn primary big">Tirar foto</button>
+      <button type="button" id="cam-native" class="btn big">Câmara do telemóvel</button>
+    </div>
+  </section>
+
+  <!-- ============================ CORREÇÃO FOTO ============================ -->
+  <section id="view-crop" class="view" hidden>
+    <p id="crop-status" class="muted small center">Imagem original. Pode corrigir automaticamente ou avançar.</p>
+    <div class="crop-wrap card">
+      <canvas id="crop-canvas"></canvas>
+    </div>
+    <div class="actions">
+      <button type="button" id="crop-auto" class="btn primary big">Correção automática</button>
+      <button type="button" id="crop-apply" class="btn primary big">Está OK, ler fatura</button>
+      <button type="button" id="crop-rotate" class="btn">Rodar 90°</button>
+      <button type="button" id="crop-reset" class="btn">Usar original</button>
+    </div>
+  </section>
+
   <!-- ============================ REVISÃO ============================ -->
   <section id="view-review" class="view" hidden>
     <div id="progress" class="card progress" hidden>
@@ -73,6 +100,7 @@
         <div>
           <div id="rv-source" class="muted small"></div>
           <div id="rv-summary" class="small"></div>
+          <button type="button" id="rv-crop-btn" class="btn small" style="margin-top:6px">Corrigir foto</button>
         </div>
       </div>
 

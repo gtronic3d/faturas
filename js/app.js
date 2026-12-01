@@ -7,6 +7,10 @@ import { parseUserNumber, formatMoney, formatNumberInput } from './lib/numbers.j
 import { formatDatePt } from './lib/dates.js';
 import { exportXlsx, imageFileName, FIELD_LABELS } from './lib/export.js';
 import { validateEmailConfig, buildEmailPayload, sendEmailExport } from './lib/email.js';
+import {
+  AUTO_STRATEGIES, detectDocumentQuad, targetSizeFromQuad,
+  warpPerspectiveRgba, estimateSkewAngle, rotateRgba,
+} from './lib/perspective.js';
 import { makeZip } from './lib/zip.js';
 import { db, requestPersistence, storageEstimate } from './lib/db.js';
 import { loadImage, thumbnail, decodeQr, recognizeText, linesFromText, engines } from './lib/ocr.js';
@@ -20,7 +24,8 @@ const state = {
   records: [],
   selected: new Set(),
   draft: null,       // registo em revisão
-  draftBlob: null,   // imagem original (só para registos novos)
+  draftBlob: null,   // imagem para guardar/OCR
+  originalBlob: null, // imagem original preservada para tentativas de correção
   isNew: false,
 };
 
@@ -38,10 +43,18 @@ function newId() {
 }
 
 function show(view) {
-  for (const v of ['list', 'review', 'about']) $(`#view-${v}`).hidden = v !== view;
+  if (view !== 'camera') stopLiveCamera();
+  for (const v of ['list', 'camera', 'crop', 'review', 'about']) $(`#view-${v}`).hidden = v !== view;
   $('#btn-back').hidden = view === 'list';
   $('#btn-about').hidden = view !== 'list';
-  $('#title').textContent = view === 'list' ? 'Faturas' : view === 'about' ? 'Privacidade e estado' : (state.isNew ? 'Rever fatura' : 'Editar fatura');
+  const titles = {
+    list: 'Faturas',
+    camera: 'Fotografar fatura',
+    crop: 'Corrigir foto',
+    about: 'Privacidade e estado',
+    review: state.isNew ? 'Rever fatura' : 'Editar fatura',
+  };
+  $('#title').textContent = titles[view] || 'Faturas';
   window.scrollTo(0, 0);
 }
 
@@ -123,10 +136,196 @@ function updateSelection() {
   $('#sel-all').checked = vis.length > 0 && vis.every(r => state.selected.has(r.id));
 }
 
+// ====================================================================== câmara ao vivo e correção
+let camStream = null;
+let camTimer = null;
+
+function stopLiveCamera() {
+  clearInterval(camTimer); camTimer = null;
+  if (camStream) {
+    for (const t of camStream.getTracks()) t.stop();
+    camStream = null;
+  }
+  const v = $('#cam-video');
+  if (v) v.srcObject = null;
+}
+
+async function startLiveCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) { $('#in-camera').click(); return; }
+  try {
+    camStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      audio: false,
+    });
+  } catch {
+    toast('Sem acesso à câmara ao vivo; a abrir a câmara do telemóvel.');
+    $('#in-camera').click();
+    return;
+  }
+  const video = $('#cam-video');
+  const overlay = $('#cam-overlay');
+  video.srcObject = camStream;
+  show('camera');
+  await video.play().catch(() => {});
+
+  const probe = document.createElement('canvas');
+  camTimer = setInterval(() => {
+    if (!video.videoWidth || !video.videoHeight) return;
+    const scale = Math.min(1, 320 / Math.max(video.videoWidth, video.videoHeight));
+    probe.width = Math.max(16, Math.round(video.videoWidth * scale));
+    probe.height = Math.max(16, Math.round(video.videoHeight * scale));
+    const pctx = probe.getContext('2d', { willReadFrequently: true });
+    pctx.drawImage(video, 0, 0, probe.width, probe.height);
+    const im = pctx.getImageData(0, 0, probe.width, probe.height);
+    const det = detectDocumentQuad(im.data, probe.width, probe.height, 'global');
+
+    overlay.width = video.videoWidth;
+    overlay.height = video.videoHeight;
+    const octx = overlay.getContext('2d');
+    octx.clearRect(0, 0, overlay.width, overlay.height);
+
+    const ok = det.found && det.score >= 0.35;
+    const st = $('#cam-status');
+    st.className = `cam-status ${ok ? 'ok' : 'bad'}`;
+    st.textContent = ok ? 'Folha detetada - pronto a fotografar' : 'Enquadre a fatura sobre fundo contrastado';
+
+    octx.lineWidth = Math.max(4, Math.round(overlay.width / 160));
+    octx.strokeStyle = ok ? '#16a34a' : '#dc2626';
+    if (ok && det.quad) {
+      octx.beginPath();
+      det.quad.forEach((pt, idx) => {
+        const x = pt.x / scale, y = pt.y / scale;
+        idx === 0 ? octx.moveTo(x, y) : octx.lineTo(x, y);
+      });
+      octx.closePath();
+      octx.stroke();
+    } else {
+      const m = Math.round(Math.min(overlay.width, overlay.height) * 0.08);
+      octx.strokeRect(m, m, overlay.width - 2 * m, overlay.height - 2 * m);
+    }
+  }, 220);
+}
+
+async function captureLivePhoto() {
+  const video = $('#cam-video');
+  if (!video.videoWidth) return;
+  const c = document.createElement('canvas');
+  c.width = video.videoWidth; c.height = video.videoHeight;
+  c.getContext('2d').drawImage(video, 0, 0);
+  const blob = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.92));
+  stopLiveCamera();
+  if (blob) await onImageChosen(blob);
+}
+
+const cropState = { origCanvas: null, workCanvas: null, strategyIdx: 0, modified: false };
+
+function drawToCanvas(img, maxSide = 1600) {
+  const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+  const scale = Math.min(1, maxSide / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w * scale));
+  c.height = Math.max(1, Math.round(h * scale));
+  c.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0, c.width, c.height);
+  return c;
+}
+
+function showCropPreview() {
+  const out = $('#crop-canvas');
+  const src = cropState.workCanvas;
+  out.width = src.width; out.height = src.height;
+  out.getContext('2d').drawImage(src, 0, 0);
+}
+
+async function openCropper() {
+  const blob = state.originalBlob || state.draftBlob || (state.draft?.imageId ? (await db.getImage(state.draft.imageId))?.blob : null);
+  if (!blob) { toast('Sem imagem disponível para corrigir.'); return; }
+  state.originalBlob = blob;
+  const img = await loadImage(blob);
+  cropState.origCanvas = drawToCanvas(img, 1600);
+  cropState.workCanvas = drawToCanvas(img, 1600);
+  cropState.strategyIdx = 0;
+  cropState.modified = false;
+  $('#crop-auto').textContent = 'Correção automática';
+  $('#crop-status').textContent = 'Imagem original. Pode corrigir automaticamente ou avançar.';
+  show('crop');
+  showCropPreview();
+}
+
+function runAutoRetry() {
+  const strat = AUTO_STRATEGIES[cropState.strategyIdx % AUTO_STRATEGIES.length];
+  cropState.strategyIdx++;
+  const src = cropState.origCanvas;
+  const sctx = src.getContext('2d', { willReadFrequently: true });
+  const im = sctx.getImageData(0, 0, src.width, src.height);
+
+  if (strat.id === 'deskew-crop') {
+    const angle = estimateSkewAngle(im.data, src.width, src.height);
+    const rot = rotateRgba(im.data, src.width, src.height, angle);
+    const c = document.createElement('canvas');
+    c.width = src.width; c.height = src.height;
+    c.getContext('2d').putImageData(new ImageData(rot, src.width, src.height), 0, 0);
+    cropState.workCanvas = c;
+    cropState.modified = true;
+    $('#crop-status').textContent = `${strat.label} aplicada (inclinação ${(angle * 180 / Math.PI).toFixed(1)}°).`;
+  } else {
+    const mode = strat.id === 'adaptive-quad' ? 'adaptive' : 'global';
+    const det = detectDocumentQuad(im.data, src.width, src.height, mode);
+    if (!det.found || !det.quad) {
+      $('#crop-status').textContent = `${strat.label}: ${det.reason}. Tente outra abordagem.`;
+    } else {
+      const sz = targetSizeFromQuad(det.quad);
+      const outRgba = warpPerspectiveRgba(im.data, src.width, src.height, det.quad, sz.width, sz.height);
+      const c = document.createElement('canvas');
+      c.width = sz.width; c.height = sz.height;
+      c.getContext('2d').putImageData(new ImageData(outRgba, sz.width, sz.height), 0, 0);
+      cropState.workCanvas = c;
+      cropState.modified = true;
+      $('#crop-status').textContent = `${strat.label} aplicada. Confirme se está OK.`;
+    }
+  }
+  $('#crop-auto').textContent = 'Tentar outra abordagem';
+  showCropPreview();
+}
+
+function rotateCrop90() {
+  const src = cropState.workCanvas;
+  const c = document.createElement('canvas');
+  c.width = src.height; c.height = src.width;
+  const ctx = c.getContext('2d');
+  ctx.translate(c.width / 2, c.height / 2);
+  ctx.rotate(Math.PI / 2);
+  ctx.drawImage(src, -src.width / 2, -src.height / 2);
+  cropState.workCanvas = c;
+  cropState.modified = true;
+  $('#crop-status').textContent = 'Imagem rodada 90° (original preservado).';
+  showCropPreview();
+}
+
+function resetCropOriginal() {
+  const src = cropState.origCanvas;
+  const c = document.createElement('canvas');
+  c.width = src.width; c.height = src.height;
+  c.getContext('2d').drawImage(src, 0, 0);
+  cropState.workCanvas = c;
+  cropState.strategyIdx = 0;
+  cropState.modified = false;
+  $('#crop-auto').textContent = 'Correção automática';
+  $('#crop-status').textContent = 'Imagem original reposta.';
+  showCropPreview();
+}
+
+async function applyCropAndExtract() {
+  const blob = cropState.modified
+    ? await new Promise(res => cropState.workCanvas.toBlob(res, 'image/jpeg', 0.92))
+    : state.originalBlob;
+  if (blob) await onImageChosen(blob, true);
+}
+
 // ====================================================================== captura
-async function onImageChosen(file) {
+async function onImageChosen(file, keepOriginal = false) {
   if (!file) return;
-  state.isNew = true;
+  if (!keepOriginal) state.originalBlob = file;
+  state.isNew = !state.draft || !keepOriginal ? true : state.isNew;
   show('review');
   $('#review').hidden = true;
   const prog = (text, p = null) => {
@@ -459,6 +658,14 @@ async function renderAbout() {
 
 // ====================================================================== eventos
 function bind() {
+  $('#btn-camera').addEventListener('click', () => startLiveCamera());
+  $('#cam-shoot').addEventListener('click', () => captureLivePhoto().catch(err => toast('Erro ao fotografar: ' + err.message)));
+  $('#cam-native').addEventListener('click', () => { stopLiveCamera(); show('list'); $('#in-camera').click(); });
+  $('#crop-auto').addEventListener('click', runAutoRetry);
+  $('#crop-rotate').addEventListener('click', rotateCrop90);
+  $('#crop-reset').addEventListener('click', resetCropOriginal);
+  $('#crop-apply').addEventListener('click', () => applyCropAndExtract().catch(err => toast('Erro ao aplicar: ' + err.message)));
+  $('#rv-crop-btn').addEventListener('click', () => openCropper().catch(err => toast('Erro ao abrir correção: ' + err.message)));
   $('#in-camera').addEventListener('change', e => { onImageChosen(e.target.files[0]); e.target.value = ''; });
   $('#in-gallery').addEventListener('change', e => { onImageChosen(e.target.files[0]); e.target.value = ''; });
   for (const id of ['#f-search', '#f-from', '#f-to', '#f-supplier']) $(id).addEventListener('input', renderList);
@@ -522,7 +729,11 @@ function bind() {
     await reload(); show('list'); toast('Registo eliminado.');
   });
   $('#rv-thumb').addEventListener('click', showImage);
-  $('#btn-back').addEventListener('click', () => { state.draft = null; show('list'); });
+  $('#btn-back').addEventListener('click', () => {
+    if (!$('#view-crop').hidden && state.draft) { show('review'); return; }
+    state.draft = null;
+    show('list');
+  });
   $('#btn-about').addEventListener('click', () => { show('about'); renderAbout(); });
   $('#btn-clear-all').addEventListener('click', async () => {
     if (!confirm('Apagar TODOS os registos e imagens deste dispositivo?')) return;
