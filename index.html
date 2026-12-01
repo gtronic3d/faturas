@@ -8,7 +8,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Faturas">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval' blob:; worker-src 'self' blob:; connect-src 'self' blob: data:; style-src 'self' 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval' blob:; worker-src 'self' blob:; connect-src 'self' blob: data: https:; style-src 'self' 'unsafe-inline'">
 <title>Faturas</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -51,7 +51,10 @@
     <div class="exportbar">
       <button id="btn-export-xlsx" class="btn primary" disabled>Exportar Excel (.xlsx)</button>
       <button id="btn-export-zip" class="btn" disabled>Excel + imagens (.zip)</button>
+      <button id="btn-send-email" class="btn full" disabled>Enviar por e-mail</button>
     </div>
+    <label class="chk small email-opt"><input id="chk-email-images" type="checkbox"> Incluir imagens da fatura no e-mail (.zip)</label>
+    <p id="email-hint" class="muted small center" hidden>Para enviar extrações por e-mail, <button type="button" id="btn-go-email-cfg" class="link-btn">configure um e-mail por defeito</button>.</p>
 
     <ul id="list" class="list"></ul>
     <p id="empty" class="muted center" hidden>Ainda não há faturas. Fotografe ou importe uma imagem para começar.</p>
@@ -111,9 +114,28 @@
         <li><b>Onde ficam os dados:</b> apenas neste dispositivo, no armazenamento local do browser (IndexedDB) associado a este endereço. Não há contas, servidores nem sincronização.</li>
         <li><b>Leitura das faturas:</b> o OCR (Tesseract) e a leitura do código QR fiscal correm no próprio telemóvel. As imagens não são enviadas para nenhum serviço externo.</li>
         <li><b>Dados guardados por fatura:</b> os campos revistos, as taxas de IVA, uma miniatura e a imagem original. O texto bruto do OCR não é guardado.</li>
-        <li><b>Exportação:</b> o ficheiro .xlsx/.zip é gerado no dispositivo e só sai dele se o partilhar.</li>
+        <li><b>Exportação:</b> o ficheiro .xlsx/.zip é gerado no dispositivo e só sai dele se o partilhar ou enviar por e-mail.</li>
         <li><b>Atenção:</b> apagar os dados do site no Safari, ou remover a app do ecrã principal, apaga os registos. Exporte regularmente.</li>
       </ul>
+    </div>
+    <div class="card" id="email-settings-card">
+      <h2>Envio por e-mail</h2>
+      <p class="small muted">Opcional. Configure um e-mail por defeito e o serviço de envio (relay HTTPS) para poder enviar a extração e faturas por e-mail.</p>
+      <form id="email-cfg-form" class="form" autocomplete="off" novalidate>
+        <div class="field">
+          <label for="cfg-email-to">E-mail por defeito</label>
+          <input id="cfg-email-to" type="email" placeholder="contabilidade@empresa.pt">
+        </div>
+        <div class="field">
+          <label for="cfg-email-endpoint">URL do relay (Cloudflare Worker)</label>
+          <input id="cfg-email-endpoint" type="url" placeholder="https://faturas-email.conta.workers.dev">
+        </div>
+        <div class="field">
+          <label for="cfg-email-code">Código de acesso</label>
+          <input id="cfg-email-code" type="password" placeholder="Código configurado no Worker">
+        </div>
+        <button type="submit" id="btn-save-email" class="btn primary">Guardar definições de e-mail</button>
+      </form>
     </div>
     <div class="card">
       <h2>Estado</h2>

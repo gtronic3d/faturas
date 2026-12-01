@@ -47,6 +47,9 @@ main { max-width: 720px; margin: 0 auto; padding: 12px 16px 48px; }
 .chk { display: flex; align-items: center; gap: 6px; }
 .chk input { width: 20px; height: 20px; }
 .exportbar { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.exportbar .full { grid-column: 1 / -1; }
+.email-opt { margin: 8px 2px 4px; color: var(--muted); }
+.link-btn { background: none; border: 0; padding: 0; color: var(--primary); text-decoration: underline; cursor: pointer; font: inherit; }
 .list { list-style: none; margin: 10px 0; padding: 0; }
 .item { display: flex; gap: 10px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; margin-bottom: 8px; }
 .item input[type=checkbox] { width: 22px; height: 22px; flex: none; }

@@ -6,6 +6,7 @@ import { validateRecord, findDuplicates } from './lib/validate.js';
 import { parseUserNumber, formatMoney, formatNumberInput } from './lib/numbers.js';
 import { formatDatePt } from './lib/dates.js';
 import { exportXlsx, imageFileName, FIELD_LABELS } from './lib/export.js';
+import { validateEmailConfig, buildEmailPayload, sendEmailExport } from './lib/email.js';
 import { makeZip } from './lib/zip.js';
 import { db, requestPersistence, storageEstimate } from './lib/db.js';
 import { loadImage, thumbnail, decodeQr, recognizeText, linesFromText, engines } from './lib/ocr.js';
@@ -117,6 +118,7 @@ function updateSelection() {
   $('#sel-count').textContent = `${n} selecionada${n === 1 ? '' : 's'}`;
   $('#btn-export-xlsx').disabled = n === 0;
   $('#btn-export-zip').disabled = n === 0;
+  $('#btn-send-email').disabled = n === 0;
   const vis = visibleRecords();
   $('#sel-all').checked = vis.length > 0 && vis.every(r => state.selected.has(r.id));
 }
@@ -357,23 +359,91 @@ function selectedRecords() {
 }
 const stamp = () => new Date().toISOString().slice(0, 10);
 
-async function exportSelected(withImages) {
-  const recs = selectedRecords();
-  if (!recs.length) return;
+const EMAIL_CFG_KEY = 'faturas.emailConfig';
+function loadEmailConfig() {
+  try {
+    const raw = localStorage.getItem(EMAIL_CFG_KEY);
+    return raw ? JSON.parse(raw) : { to: '', endpoint: '', accessCode: '' };
+  } catch {
+    return { to: '', endpoint: '', accessCode: '' };
+  }
+}
+function saveEmailConfig(cfg) {
+  localStorage.setItem(EMAIL_CFG_KEY, JSON.stringify({
+    to: (cfg.to || '').trim(),
+    endpoint: (cfg.endpoint || '').trim(),
+    accessCode: (cfg.accessCode || '').trim(),
+  }));
+}
+function renderEmailHint() {
+  const ok = validateEmailConfig(loadEmailConfig()).ok;
+  $('#email-hint').hidden = ok;
+}
+
+async function buildAttachment(recs, withImages) {
   const xlsx = exportXlsx(recs, profile, state.records);
   if (!withImages) {
-    return deliverFile(new Blob([xlsx], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `faturas_${stamp()}.xlsx`);
+    return {
+      bytes: xlsx,
+      filename: `faturas_${stamp()}.xlsx`,
+      mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    };
   }
   const entries = [{ name: `faturas_${stamp()}.xlsx`, data: xlsx }];
   for (const r of recs) {
     const im = r.imageId ? await db.getImage(r.imageId) : null;
     if (im?.blob) entries.push({ name: imageFileName(r), data: new Uint8Array(await im.blob.arrayBuffer()) });
   }
-  return deliverFile(new Blob([makeZip(entries)], { type: 'application/zip' }), `faturas_${stamp()}.zip`);
+  return {
+    bytes: makeZip(entries),
+    filename: `faturas_${stamp()}.zip`,
+    mime: 'application/zip',
+  };
+}
+
+async function exportSelected(withImages) {
+  const recs = selectedRecords();
+  if (!recs.length) return;
+  const att = await buildAttachment(recs, withImages);
+  return deliverFile(new Blob([att.bytes], { type: att.mime }), att.filename);
+}
+
+async function sendSelectedByEmail() {
+  const recs = selectedRecords();
+  if (!recs.length) return;
+  const cfg = loadEmailConfig();
+  if (!validateEmailConfig(cfg).ok) {
+    toast('Configure o e-mail por defeito e o URL do relay para enviar por e-mail.', 5000);
+    show('about');
+    await renderAbout();
+    $('#cfg-email-to').focus();
+    return;
+  }
+  const withImages = $('#chk-email-images').checked;
+  const att = await buildAttachment(recs, withImages);
+  const label = `${recs.length} fatura${recs.length === 1 ? '' : 's'}`;
+  if (!confirm(`Enviar ${label} (${att.filename}) para ${cfg.to.trim()}?`)) return;
+
+  const btn = $('#btn-send-email');
+  btn.disabled = true;
+  const prevText = btn.textContent;
+  btn.textContent = 'A enviar…';
+  try {
+    const payload = buildEmailPayload(recs, att.bytes, att.filename, cfg);
+    await sendEmailExport(payload, cfg);
+    toast(`E-mail enviado para ${cfg.to.trim()}.`, 4000);
+  } finally {
+    btn.textContent = prevText;
+    updateSelection();
+  }
 }
 
 // ====================================================================== info
 async function renderAbout() {
+  const cfg = loadEmailConfig();
+  $('#cfg-email-to').value = cfg.to || '';
+  $('#cfg-email-endpoint').value = cfg.endpoint || '';
+  $('#cfg-email-code').value = cfg.accessCode || '';
   const est = await storageEstimate();
   const persisted = await navigator.storage?.persisted?.().catch(() => false);
   const ocrOk = await engines.tesseract.available();
@@ -406,6 +476,21 @@ function bind() {
   });
   $('#btn-export-xlsx').addEventListener('click', () => exportSelected(false).catch(err => toast('Erro na exportação: ' + err.message)));
   $('#btn-export-zip').addEventListener('click', () => exportSelected(true).catch(err => toast('Erro na exportação: ' + err.message)));
+  $('#btn-send-email').addEventListener('click', () => sendSelectedByEmail().catch(err => toast('Erro no envio: ' + err.message, 5000)));
+  $('#btn-go-email-cfg').addEventListener('click', async () => { show('about'); await renderAbout(); $('#cfg-email-to').focus(); });
+  $('#email-cfg-form').addEventListener('submit', e => {
+    e.preventDefault();
+    const cfg = {
+      to: $('#cfg-email-to').value,
+      endpoint: $('#cfg-email-endpoint').value,
+      accessCode: $('#cfg-email-code').value,
+    };
+    const check = validateEmailConfig(cfg);
+    if (!check.ok) { toast(check.errors[0], 4500); return; }
+    saveEmailConfig(cfg);
+    renderEmailHint();
+    toast('Definições de e-mail guardadas.');
+  });
 
   $('#rv-form').addEventListener('input', onFieldInput);
   $('#rv-form').addEventListener('submit', e => e.preventDefault());
@@ -448,6 +533,7 @@ function bind() {
 
 async function init() {
   bind();
+  renderEmailHint();
   await reload();
   requestPersistence();
   if ('serviceWorker' in navigator && location.protocol !== 'file:' && !globalThis.__FATURAS_TEST__?.noSW) {
